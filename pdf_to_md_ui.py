@@ -194,8 +194,14 @@ def build_app() -> tk.Tk:
                 return
 
             out_path = convert_pdf(input_path)
+            root.clipboard_clear()
+            root.clipboard_append(str(out_path))
+            root.update_idletasks()
             status_var.set(f"Saved: {out_path}")
-            messagebox.showinfo("Done", f"Markdown saved to:\n{out_path}")
+            messagebox.showinfo(
+                "Done",
+                f"Markdown saved to:\n{out_path}\n\nPath copied to clipboard.",
+            )
         except Exception as exc:
             status_var.set("Conversion failed")
             messagebox.showerror("Error", str(exc))
