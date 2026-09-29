@@ -3,6 +3,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
+import pymupdf as fitz
 from pypdf import PdfReader
 
 try:
@@ -147,11 +148,60 @@ def convert_pdf(input_pdf: Path) -> Path:
     return out_path
 
 
+def convert_pdf_to_pages_jpg(input_pdf: Path) -> list[Path]:
+    """Render every PDF page as a full-page JPG image."""
+    if not input_pdf.exists():
+        raise FileNotFoundError(f"PDF not found: {input_pdf}")
+
+    out_dir = downloads_folder() / f"{input_pdf.stem}_pages"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    out_paths: list[Path] = []
+    with fitz.open(str(input_pdf)) as doc:
+        for index, page in enumerate(doc, start=1):
+            pixmap = page.get_pixmap(dpi=200)
+            out_path = out_dir / f"{input_pdf.stem}_page{index:03d}.jpg"
+            pixmap.save(str(out_path), jpg_quality=90)
+            out_paths.append(out_path)
+
+    return out_paths
+
+
+def convert_pdf_extract_images(input_pdf: Path) -> list[Path]:
+    """Extract only the embedded images from the PDF as individual JPG files."""
+    if not input_pdf.exists():
+        raise FileNotFoundError(f"PDF not found: {input_pdf}")
+
+    reader = PdfReader(str(input_pdf))
+
+    out_dir = downloads_folder() / f"{input_pdf.stem}_images"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    out_paths: list[Path] = []
+    count = 0
+    for page in reader.pages:
+        for image in page.images:
+            count += 1
+            out_path = out_dir / f"{input_pdf.stem}_img{count:03d}.jpg"
+            pil_image = image.image
+            if pil_image is None:
+                continue
+            if pil_image.mode not in ("RGB", "L"):
+                pil_image = pil_image.convert("RGB")
+            pil_image.save(str(out_path), "JPEG", quality=90)
+            out_paths.append(out_path)
+
+    if not out_paths:
+        raise ValueError("No images were found inside the PDF.")
+
+    return out_paths
+
+
 def build_app() -> tk.Tk:
     root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
-    root.title("PDF to Markdown (Offline)")
-    root.geometry("620x240")
-    root.minsize(560, 220)
+    root.title("PDF Converter (Offline)")
+    root.geometry("620x340")
+    root.minsize(560, 320)
 
     script_dir = Path(__file__).resolve().parent
     default_pdf = script_dir / "manual.pdf"
@@ -159,7 +209,7 @@ def build_app() -> tk.Tk:
     frame = tk.Frame(root, padx=14, pady=14)
     frame.pack(fill="both", expand=True)
 
-    title = tk.Label(frame, text="PDF to Markdown", font=("Segoe UI", 15, "bold"))
+    title = tk.Label(frame, text="PDF Converter", font=("Segoe UI", 15, "bold"))
     title.pack(anchor="w", pady=(0, 8))
 
     subtitle = tk.Label(
@@ -171,9 +221,58 @@ def build_app() -> tk.Tk:
 
     input_var = tk.StringVar(value=str(default_pdf if default_pdf.exists() else ""))
     status_var = tk.StringVar(value="Ready")
+    format_var = tk.StringVar(value="md")
+    jpg_mode_var = tk.StringVar(value="pages")
 
     entry = tk.Entry(frame, textvariable=input_var, font=("Segoe UI", 10))
     entry.pack(fill="x", pady=(0, 10))
+
+    format_row = tk.Frame(frame)
+    format_row.pack(fill="x", pady=(0, 4))
+
+    tk.Label(format_row, text="Formato de destino:", font=("Segoe UI", 10)).pack(side="left")
+
+    jpg_options_row = tk.Frame(frame)
+
+    def on_format_change() -> None:
+        if format_var.get() == "jpg":
+            jpg_options_row.pack(fill="x", pady=(0, 10), after=format_row)
+        else:
+            jpg_options_row.pack_forget()
+
+    tk.Radiobutton(
+        format_row,
+        text="Markdown (.md)",
+        variable=format_var,
+        value="md",
+        command=on_format_change,
+        font=("Segoe UI", 10),
+    ).pack(side="left", padx=(8, 0))
+
+    tk.Radiobutton(
+        format_row,
+        text="Imagen (.jpg)",
+        variable=format_var,
+        value="jpg",
+        command=on_format_change,
+        font=("Segoe UI", 10),
+    ).pack(side="left", padx=(8, 0))
+
+    tk.Radiobutton(
+        jpg_options_row,
+        text="Convertir paginas enteras",
+        variable=jpg_mode_var,
+        value="pages",
+        font=("Segoe UI", 9),
+    ).pack(anchor="w")
+
+    tk.Radiobutton(
+        jpg_options_row,
+        text="Extraer imagenes solamente",
+        variable=jpg_mode_var,
+        value="extract",
+        font=("Segoe UI", 9),
+    ).pack(anchor="w")
 
     button_row = tk.Frame(frame)
     button_row.pack(fill="x")
@@ -193,15 +292,31 @@ def build_app() -> tk.Tk:
                 messagebox.showerror("Invalid file", "Please select a .pdf file.")
                 return
 
-            out_path = convert_pdf(input_path)
-            root.clipboard_clear()
-            root.clipboard_append(str(out_path))
-            root.update_idletasks()
-            status_var.set(f"Saved: {out_path}")
-            messagebox.showinfo(
-                "Done",
-                f"Markdown saved to:\n{out_path}\n\nPath copied to clipboard.",
-            )
+            if format_var.get() == "jpg":
+                if jpg_mode_var.get() == "extract":
+                    out_paths = convert_pdf_extract_images(input_path)
+                else:
+                    out_paths = convert_pdf_to_pages_jpg(input_path)
+
+                out_dir = out_paths[0].parent
+                root.clipboard_clear()
+                root.clipboard_append(str(out_dir))
+                root.update_idletasks()
+                status_var.set(f"Saved {len(out_paths)} image(s) to: {out_dir}")
+                messagebox.showinfo(
+                    "Done",
+                    f"{len(out_paths)} imagen(es) guardadas en:\n{out_dir}\n\nRuta copiada al portapapeles.",
+                )
+            else:
+                out_path = convert_pdf(input_path)
+                root.clipboard_clear()
+                root.clipboard_append(str(out_path))
+                root.update_idletasks()
+                status_var.set(f"Saved: {out_path}")
+                messagebox.showinfo(
+                    "Done",
+                    f"Markdown saved to:\n{out_path}\n\nPath copied to clipboard.",
+                )
         except Exception as exc:
             status_var.set("Conversion failed")
             messagebox.showerror("Error", str(exc))
